@@ -1,0 +1,138 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; media-src file:; style-src 'self'; img-src 'self' data:">
+  <title>Trimmer</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body class="empty">
+  <header>
+    <button id="open" title="Open video (Ctrl+O)">Open</button>
+    <span id="name"></span>
+    <button id="help" class="quiet" title="Keyboard shortcuts (?)">Shortcuts</button>
+    <button id="export" class="primary" title="Export MP4 (Ctrl+E)" disabled>Export</button>
+  </header>
+
+  <main id="viewer">
+    <video id="va" preload="auto" disablepictureinpicture></video>
+    <video id="vb" preload="auto" disablepictureinpicture hidden></video>
+    <div id="landing">
+      <p>Drop a video here</p>
+      <button id="open2" class="primary">Open video</button>
+    </div>
+    <div id="status" role="status" hidden></div>
+  </main>
+
+  <section id="transport">
+    <div class="side"><output id="tc" title="Playhead position">00:00:00:00</output></div>
+    <div class="group">
+      <button data-cmd="prevEdit" title="Previous cut (Up)"><svg viewBox="0 0 16 16"><path d="M3 3h2v10H3zM13 3v10L6 8z"/></svg></button>
+      <button data-cmd="stepBack" title="Back one frame (Left)"><svg viewBox="0 0 16 16"><path d="M8 3v10L2 8zM10 3h3v10h-3z"/></svg></button>
+      <button data-cmd="togglePlay" id="play" title="Play / pause (Space)"><svg viewBox="0 0 16 16"><path class="i-play" d="M4 2l10 6-10 6z"/><path class="i-pause" d="M3 2h4v12H3zM9 2h4v12H9z"/></svg></button>
+      <button data-cmd="stepForward" title="Forward one frame (Right)"><svg viewBox="0 0 16 16"><path d="M8 3v10l6-5zM3 3h3v10H3z"/></svg></button>
+      <button data-cmd="nextEdit" title="Next cut (Down)"><svg viewBox="0 0 16 16"><path d="M11 3h2v10h-2zM3 3v10l7-5z"/></svg></button>
+    </div>
+    <div class="side right">
+      <button data-cmd="mute" id="mute" class="quiet" title="Mute (M)"><svg viewBox="0 0 16 16"><path d="M2 6h3l4-3v10l-4-3H2z"/><path class="i-on" d="M11 5q2.500 3 0 6M12.500 3q4.500 5 0 10" fill="none" stroke="currentColor" stroke-width="1.300"/><path class="i-off" d="M11 6l4 4M15 6l-4 4" stroke="currentColor" stroke-width="1.300"/></svg></button>
+      <input id="volume" type="range" min="0" max="1" step="0.01" value="1" aria-label="Volume" title="Volume">
+      <output id="duration" title="Edited duration">00:00:00:00</output>
+    </div>
+  </section>
+
+  <section id="tools">
+    <div class="group" role="group" aria-label="Tool">
+      <button data-cmd="selectTool" id="tool-select" class="on" title="Select and trim (V): drag clip edges to trim">Select</button>
+      <button data-cmd="razorTool" id="tool-razor" title="Razor (C): click a clip to cut it">Razor</button>
+    </div>
+    <div class="group">
+      <button data-cmd="split" title="Cut at playhead (Ctrl+K or S)">Cut</button>
+      <button data-cmd="trimStart" title="Trim clip start to playhead (Q)">Trim start</button>
+      <button data-cmd="trimEnd" title="Trim clip end to playhead (W)">Trim end</button>
+      <button data-cmd="del" id="del" title="Remove selected clip or marked range (Delete)">Remove</button>
+    </div>
+    <div class="group">
+      <button data-cmd="markIn" title="Mark in (I)">In</button>
+      <button data-cmd="markOut" title="Mark out (O)">Out</button>
+      <button data-cmd="keepRange" id="keep" title="Keep only the marked range (Shift+K)" disabled>Keep range</button>
+      <button data-cmd="clearMarks" id="clear" title="Clear marks (X)" disabled>Clear</button>
+    </div>
+    <div class="group">
+      <button data-cmd="undo" id="undo" title="Undo (Ctrl+Z)" disabled>Undo</button>
+      <button data-cmd="redo" id="redo" title="Redo (Ctrl+Shift+Z)" disabled>Redo</button>
+    </div>
+    <div class="group end">
+      <button data-cmd="zoomOut" title="Zoom out (-)">&minus;</button>
+      <button data-cmd="zoomFit" title="Fit timeline (\)">Fit</button>
+      <button data-cmd="zoomIn" title="Zoom in (=)">+</button>
+    </div>
+  </section>
+
+  <section id="timeline">
+    <canvas id="canvas"></canvas>
+    <div id="scroll"><div id="thumb" class="full"></div></div>
+    <div id="tip" hidden></div>
+  </section>
+
+  <dialog id="exportDialog">
+    <form method="dialog">
+      <h2>Export MP4</h2>
+      <p id="exportInfo"></p>
+      <div id="exportOptions">
+        <label>Quality
+          <select id="quality">
+            <option value="high">High</option>
+            <option value="standard">Standard</option>
+            <option value="small">Small file</option>
+          </select>
+        </label>
+        <label>Encoder
+          <select id="encoder">
+            <option value="cpu">CPU (best quality for size)</option>
+          </select>
+        </label>
+      </div>
+      <progress id="exportProgress" max="1" value="0" hidden></progress>
+      <p id="exportMessage" role="status"></p>
+      <menu>
+        <button type="button" id="exportShow" hidden>Show in folder</button>
+        <button type="button" id="exportCancel">Cancel</button>
+        <button type="button" id="exportGo" class="primary">Export</button>
+      </menu>
+    </form>
+  </dialog>
+
+  <dialog id="helpDialog">
+    <form method="dialog">
+      <h2>Keyboard shortcuts</h2>
+      <dl>
+        <div><dt>Space</dt><dd>Play / pause</dd></div>
+        <div><dt>Left / Right</dt><dd>Step one frame</dd></div>
+        <div><dt>Shift+Left / Right</dt><dd>Step five frames</dd></div>
+        <div><dt>Up / Down</dt><dd>Previous / next cut</dd></div>
+        <div><dt>Home / End</dt><dd>Start / end</dd></div>
+        <div><dt>J / K / L</dt><dd>Reverse / stop / forward, repeat for faster</dd></div>
+        <div><dt>V</dt><dd>Select and trim tool</dd></div>
+        <div><dt>C</dt><dd>Razor tool</dd></div>
+        <div><dt>Ctrl+K or S</dt><dd>Cut at playhead</dd></div>
+        <div><dt>Q / W</dt><dd>Trim clip start / end to playhead</dd></div>
+        <div><dt>I / O</dt><dd>Mark in / out</dd></div>
+        <div><dt>X</dt><dd>Clear marks</dd></div>
+        <div><dt>Delete</dt><dd>Remove selected clip, or marked range</dd></div>
+        <div><dt>Shift+K</dt><dd>Keep only the marked range</dd></div>
+        <div><dt>Ctrl+Z / Ctrl+Shift+Z</dt><dd>Undo / redo</dd></div>
+        <div><dt>= / - / \</dt><dd>Zoom in / out / fit</dd></div>
+        <div><dt>Ctrl or Alt+wheel</dt><dd>Zoom at cursor</dd></div>
+        <div><dt>Wheel</dt><dd>Scroll timeline</dd></div>
+        <div><dt>M</dt><dd>Mute</dd></div>
+        <div><dt>F11</dt><dd>Full screen</dd></div>
+        <div><dt>Ctrl+O / Ctrl+E</dt><dd>Open / export</dd></div>
+      </dl>
+      <menu><button class="primary">Close</button></menu>
+    </form>
+  </dialog>
+
+  <script src="timeline.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>

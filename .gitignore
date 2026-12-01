@@ -1,0 +1,11 @@
+# Dependencies and build output
+node_modules/
+dist/
+
+# Local files
+*.lnk
+*.log
+*.part
+.env*
+.vscode/
+.claude/
