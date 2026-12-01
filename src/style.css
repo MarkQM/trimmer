@@ -66,7 +66,6 @@ body.empty #tools, body.empty #transport { opacity: .4; pointer-events: none; }
 
 #timeline { position: relative; background: var(--panel); min-height: 0; overflow: hidden; }
 #canvas { position: absolute; inset: 0 0 14px 0; width: 100%; height: calc(100% - 14px); touch-action: none; }
-#canvas:focus { outline: none; }
 #scroll { position: absolute; left: 0; right: 0; bottom: 2px; height: 10px; }
 #thumb { position: absolute; top: 0; height: 100%; min-width: 24px; border-radius: 5px; background: #42464a; }
 #thumb:hover { background: #565b60; }

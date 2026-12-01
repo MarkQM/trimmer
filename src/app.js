@@ -110,13 +110,14 @@ function cueNext() {
 
 function play(speed = 1) {
   if (!media || !clips.length || trimDrag) return;
-  stopVideos();
+  halt();
   if (speed > 0 && playhead >= lastFrame()) setPlayhead(0);
   if (speed < 0 && playhead === 0) return;
   playing = speed;
   presented = null;
   holding = false;
   document.body.classList.add('playing');
+  changed();
   if (speed < 0) {
     reverse = { time: performance.now(), frame: playhead };
     return;
@@ -129,16 +130,16 @@ function play(speed = 1) {
   front.play().catch(() => {});
   cueNext();
 }
-function stopVideos() {
+function halt() {
   front.pause();
   back.pause();
+  playing = 0;
+  document.body.classList.remove('playing');
 }
 function pause() {
   if (!playing) return;
   const forward = playing > 0;
-  stopVideos();
-  playing = 0;
-  document.body.classList.remove('playing');
+  halt();
   if (forward && presented !== null) {
     // Stop on the frame the viewer saw last, provided it belongs to this clip.
     const c = clips[playIndex];
@@ -148,7 +149,7 @@ function pause() {
 }
 const togglePlay = () => (playing ? pause() : play(1));
 
-let refresh = 1 / 60; // display refresh interval, measured in frameLoop
+let refresh = 1 / 60; // display refresh interval, measured in onFrame
 /** Has this clip run its course? Answers slightly early (about a refresh), because the
  *  browser paints ahead and being late would flash the first removed frame. */
 function clipOver(c) {
@@ -205,18 +206,14 @@ function tickPlayback() {
 }
 
 function setPlayhead(frame, stop = true) {
-  if (stop && playing) {
-    stopVideos();
-    playing = 0;
-    document.body.classList.remove('playing');
-  }
+  if (stop && playing) halt();
   playhead = clamp(Math.round(frame), 0, lastFrame());
   const at = T.locate(clips, playhead);
   if (at && !trimDrag) showSource(at.src);
   followPlayhead();
   changed();
 }
-const step = (n) => setPlayhead((pauseThenGet()) + n);
+const step = (n) => setPlayhead(pauseThenGet() + n);
 function pauseThenGet() {
   pause();
   return playhead;
@@ -283,17 +280,17 @@ function remove() {
   pause();
   if (selected.size) return commit(T.remove(clips, selected));
   const r = markedRange();
-  if (r) {
-    const next = T.extract(clips, r.a, r.b);
-    commit(next);
-    marks = { in: null, out: null };
-    updateButtons();
-  }
+  if (!r) return;
+  commit(T.extract(clips, r.a, r.b));
+  clearMarks();
 }
 function keepRange() {
   const r = markedRange();
   if (!r) return;
   commit(T.keep(clips, r.a, r.b));
+  clearMarks();
+}
+function clearMarks() {
   marks = { in: null, out: null };
   updateButtons();
 }
@@ -323,6 +320,11 @@ function updateButtons() {
 /* ---------- timeline view ---------- */
 const canvas = $('canvas');
 const ctx = canvas.getContext('2d');
+// Ruler, clips and waveform are costly to draw, so they are kept on a layer of their
+// own that is only redrawn when they change - not for every playhead movement.
+const layer = document.createElement('canvas');
+const lctx = layer.getContext('2d');
+let layerKey = [];
 const RULER = 26;
 const PAD = 12;
 const EDGE = 7;
@@ -331,9 +333,15 @@ let ch = 0;
 let ppf = 1; // pixels per frame
 let scrollX = 0;
 let fitted = true;
-let dirtyView = true;
-const changed = () => { dirtyView = true; };
+let queued = false;
+/** Ask for one redraw. Nothing runs between requests, so an idle window uses no CPU. */
+function changed() {
+  if (queued) return;
+  queued = true;
+  requestAnimationFrame(onFrame);
+}
 
+const cursorX = (e) => e.clientX - canvas.getBoundingClientRect().left;
 const toX = (f) => PAD + f * ppf - scrollX;
 const toFrame = (x) => (x - PAD + scrollX) / ppf;
 const fitPpf = () => (cw - PAD * 2) / Math.max(1, total());
@@ -379,32 +387,32 @@ function drawRuler() {
   const fps = media.fps;
   const steps = [1, 2, 5, 10, ...[1, 2, 5, 10, 15, 30, 60, 120, 300, 600, 900, 1800, 3600, 7200].map((s) => s * fps)].filter((s, i) => i > 3 || s < fps);
   const major = steps.find((s) => s * ppf >= 96) ?? steps[steps.length - 1];
-  ctx.font = '11px "Segoe UI", sans-serif';
-  ctx.textBaseline = 'alphabetic';
+  lctx.font = '11px "Segoe UI", sans-serif';
+  lctx.textBaseline = 'alphabetic';
   const from = Math.max(0, Math.floor(toFrame(0) / major));
   const to = Math.ceil(toFrame(cw) / major);
   for (let i = from; i <= to; i++) {
     const x = Math.round(toX(i * major)) + 0.5;
-    ctx.fillStyle = '#4b4f54';
-    ctx.fillRect(x, RULER - 8, 1, 8);
-    for (let k = 1; k < 5; k++) if (major * ppf > 60) ctx.fillRect(Math.round(x + (k * major * ppf) / 5), RULER - 4, 1, 4);
-    ctx.fillStyle = '#92979c';
-    ctx.fillText(timecode(Math.round(i * major)), x + 4, 13);
+    lctx.fillStyle = '#4b4f54';
+    lctx.fillRect(x, RULER - 8, 1, 8);
+    for (let k = 1; k < 5; k++) if (major * ppf > 60) lctx.fillRect(Math.round(x + (k * major * ppf) / 5), RULER - 4, 1, 4);
+    lctx.fillStyle = '#92979c';
+    lctx.fillText(timecode(Math.round(i * major)), x + 4, 13);
   }
 }
 
-function drawClip(c, x0, x1, isSelected) {
+function drawClip(g, c, x0, x1, isSelected) {
   const y = RULER + 6;
   const h = ch - RULER - 12;
   const l = Math.max(x0, -4);
   const r = Math.min(x1, cw + 4);
   if (r <= l) return;
-  ctx.fillStyle = isSelected ? '#4d6b85' : '#34495b';
-  ctx.beginPath();
-  ctx.roundRect(x0 + 0.5, y, Math.max(1, x1 - x0 - 1), h, 3);
-  ctx.fill();
+  g.fillStyle = isSelected ? '#4d6b85' : '#34495b';
+  g.beginPath();
+  g.roundRect(x0 + 0.5, y, Math.max(1, x1 - x0 - 1), h, 3);
+  g.fill();
   if (peaks) {
-    ctx.fillStyle = isSelected ? '#a9c6dd' : '#7fa0ba';
+    g.fillStyle = isSelected ? '#a9c6dd' : '#7fa0ba';
     const mid = y + h / 2;
     const amp = h / 2 - 6;
     for (let x = Math.ceil(l) + 1; x < r - 1; x++) {
@@ -416,39 +424,48 @@ function drawClip(c, x0, x1, isSelected) {
       const a = Math.floor(t(f0) * 100);
       const b = Math.max(a + 1, Math.ceil(t(f0 + 1 / ppf) * 100));
       let p = 0;
-      const skip = Math.max(1, Math.floor((b - a) / 400));
-      for (let i = a; i < b; i += skip) if (peaks[i] > p) p = peaks[i];
+      for (let i = a; i < b; i++) if (peaks[i] > p) p = peaks[i];
       const v = Math.max(0.5, (p / 255) * amp);
-      ctx.fillRect(x, mid - v, 1, v * 2);
+      g.fillRect(x, mid - v, 1, v * 2);
     }
   }
   if (isSelected) {
-    ctx.strokeStyle = '#e8a33d';
-    ctx.lineWidth = 2;
-    ctx.stroke();
+    g.strokeStyle = '#e8a33d';
+    g.lineWidth = 2;
+    g.stroke();
   }
 }
 
-function draw() {
-  ctx.setTransform(devicePixelRatio, 0, 0, devicePixelRatio, 0, 0);
-  ctx.clearRect(0, 0, cw, ch);
-  if (!media) return;
+function drawLayer() {
+  const key = [media, peaks, clips, selected, trimDrag, ppf, scrollX, canvas.width, canvas.height, devicePixelRatio];
+  if (key.every((v, i) => v === layerKey[i])) return;
+  layerKey = key;
+  layer.width = canvas.width; // also clears it
+  layer.height = canvas.height;
+  lctx.scale(devicePixelRatio, devicePixelRatio);
   drawRuler();
-  const y = RULER + 6;
-  const h = ch - RULER - 12;
   let s = 0;
-  let overlay = null;
   clips.forEach((c, i) => {
     const len = c.out - c.in;
-    if (trimDrag && trimDrag.index === i) overlay = { c, s };
-    else drawClip(c, toX(s), toX(s + len), selected.has(c.id));
+    if (trimDrag?.index !== i) drawClip(lctx, c, toX(s), toX(s + len), selected.has(c.id));
     s += len;
   });
-  if (overlay) {
+}
+
+function draw() {
+  if (!media || !canvas.width || !canvas.height) return;
+  drawLayer();
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  ctx.clearRect(0, 0, canvas.width, canvas.height);
+  ctx.drawImage(layer, 0, 0);
+  ctx.scale(devicePixelRatio, devicePixelRatio);
+  const y = RULER + 6;
+  const h = ch - RULER - 12;
+  if (trimDrag) {
     // The dragged edge follows the cursor; a head trim closes its gap on release.
-    const { c, s: at } = overlay;
-    const x0 = toX(at + (trimDrag.edge === 'in' ? c.in - trimDrag.original.in : 0));
-    drawClip(c, x0, x0 + (c.out - c.in) * ppf, true);
+    const c = clips[trimDrag.index];
+    const x0 = toX(T.startOf(clips, trimDrag.index) + (trimDrag.edge === 'in' ? c.in - trimDrag.original.in : 0));
+    drawClip(ctx, c, x0, x0 + (c.out - c.in) * ppf, true);
     const ex = trimDrag.edge === 'in' ? x0 : x0 + (c.out - c.in) * ppf;
     ctx.fillStyle = '#e8a33d';
     ctx.fillRect(ex - 2, y - 3, 4, h + 6);
@@ -485,6 +502,7 @@ function draw() {
     ctx.fill();
   } else {
     ctx.fillStyle = '#92979c';
+    ctx.font = '13px "Segoe UI", sans-serif';
     ctx.fillText('Timeline is empty. Press Ctrl+Z to undo.', PAD, y + h / 2);
   }
 
@@ -565,8 +583,7 @@ canvas.addEventListener('pointerdown', (e) => {
 
 canvas.addEventListener('pointermove', (e) => {
   if (drag === 'scrub') {
-    const r = canvas.getBoundingClientRect();
-    const x = e.clientX - r.left;
+    const x = cursorX(e);
     if (!fitted && (x < 0 || x > cw)) { scrollX += x < 0 ? x / 4 : (x - cw) / 4; clampView(); }
     setPlayhead(Math.floor(toFrame(clamp(x, 0, cw))));
     return;
@@ -594,8 +611,7 @@ function showTrim(e) {
   const tip = $('tip');
   tip.hidden = false;
   tip.textContent = `${change < 0 ? '−' : '+'}${timecode(Math.abs(change))}   Clip ${timecode(c.out - c.in)}`;
-  const r = canvas.getBoundingClientRect();
-  tip.style.left = `${clamp(e.clientX - r.left + 14, 4, cw - tip.offsetWidth - 4)}px`;
+  tip.style.left = `${clamp(cursorX(e) + 14, 4, cw - tip.offsetWidth - 4)}px`;
   changed();
 }
 
@@ -616,7 +632,7 @@ canvas.addEventListener('pointerleave', () => { if (!trimDrag) { hover = null; c
 canvas.addEventListener('wheel', (e) => {
   e.preventDefault();
   if (!media || trimDrag) return;
-  if (e.ctrlKey || e.altKey) zoom(Math.exp(-e.deltaY * 0.002), e.clientX - canvas.getBoundingClientRect().left);
+  if (e.ctrlKey || e.altKey) zoom(Math.exp(-e.deltaY * 0.002), cursorX(e));
   else { scrollX += e.deltaY + e.deltaX; clampView(); }
 }, { passive: false });
 
@@ -730,12 +746,16 @@ window.addEventListener('drop', (e) => {
 
 /* ---------- export ---------- */
 let exporting = false;
+let gpuChecked = false;
 function openExport() {
   if (!media || !clips.length || $('exportDialog').open) return;
   pause();
   exportView('ready');
   $('exportInfo').textContent = `${timecode(total())} from ${clips.length} clip${clips.length === 1 ? '' : 's'}. Video is re-encoded so cuts land on the exact frame.`;
   $('exportDialog').showModal();
+  if (gpuChecked) return;
+  gpuChecked = true;
+  api.hasGpu().then((r) => { if (r.ok && r.value) $('encoder').add(new Option('GPU (fastest)', 'gpu')); });
 }
 function exportView(state, message = '') {
   const running = state === 'running';
@@ -768,9 +788,6 @@ $('exportGo').onclick = runExport;
 $('exportShow').onclick = () => api.showExport();
 $('exportCancel').onclick = () => (exporting ? api.cancelExport() : $('exportDialog').close());
 $('exportDialog').addEventListener('cancel', (e) => { if (exporting || $('exportGo').disabled) e.preventDefault(); });
-api.hasGpu().then((r) => {
-  if (r.ok && r.value) $('encoder').add(new Option('GPU (fastest)', 'gpu'));
-});
 
 /* ---------- commands ---------- */
 const commands = {
@@ -789,7 +806,7 @@ const commands = {
   markIn: () => setMark('in'),
   markOut: () => setMark('out'),
   keepRange,
-  clearMarks: () => { marks = { in: null, out: null }; updateButtons(); },
+  clearMarks,
   undo: () => travel(undoStack, redoStack),
   redo: () => travel(redoStack, undoStack),
   zoomIn: () => zoom(1.6),
@@ -797,8 +814,8 @@ const commands = {
   zoomFit,
   back5: () => step(-5),
   forward5: () => step(5),
-  home: () => { pause(); setPlayhead(0); },
-  end: () => { pause(); setPlayhead(lastFrame()); },
+  home: () => setPlayhead(0),
+  end: () => setPlayhead(lastFrame()),
   stop: pause,
   forward: () => play(playing > 0 ? Math.min(4, playing * 2) : 1),
   reverse: () => play(playing < 0 ? Math.max(-4, playing * 2) : -1),
@@ -848,15 +865,16 @@ $('volume').oninput = () => { muted = false; applyVolume(); };
 $('volume').onchange = () => $('volume').blur();
 
 let lastLoop = 0;
-function frameLoop(now) {
+function onFrame(now) {
+  queued = false;
   const dt = (now - lastLoop) / 1000;
   lastLoop = now;
-  if (dt > 0.002 && dt < 0.04) refresh += (dt - refresh) * 0.1;
-  if (playing && media) tickPlayback();
-  if (dirtyView) { dirtyView = false; draw(); }
-  requestAnimationFrame(frameLoop);
+  if (playing) {
+    if (dt > 0.002 && dt < 0.04) refresh += (dt - refresh) * 0.1;
+    changed();
+    tickPlayback();
+  }
+  draw();
 }
-$('vb').hidden = false;
 applyVisibility();
 updateButtons();
-requestAnimationFrame(frameLoop);

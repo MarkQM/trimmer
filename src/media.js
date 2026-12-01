@@ -6,7 +6,7 @@ const os = require('os');
 const path = require('path');
 const readline = require('readline');
 
-const FFMPEG = require('ffmpeg-static').replace('app.asar', 'app.asar.unpacked');
+const FFMPEG = require('ffmpeg-static');
 const BASE = ['-hide_banner', '-nostdin', '-nostats'];
 
 class Cancelled extends Error {
@@ -16,14 +16,14 @@ class Cancelled extends Error {
   }
 }
 
-/** Run ffmpeg. `onLine` / `onData` consume stdout. Rejects with the stderr tail. */
+/** Run ffmpeg. `onLine` / `onData` consume stdout. Errors carry the full log as `stderr`. */
 function run(args, { onLine, onData, signal } = {}) {
   return new Promise((resolve, reject) => {
     if (signal?.aborted) return reject(new Cancelled());
     const child = spawn(FFMPEG, [...BASE, ...args], { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
     let err = '';
     child.stderr.setEncoding('utf8');
-    child.stderr.on('data', (d) => { err = (err + d).slice(-8000); });
+    child.stderr.on('data', (d) => { err = (err + d).slice(-1e6); });
     let lines = Promise.resolve();
     if (onLine) {
       const rl = readline.createInterface({ input: child.stdout });
@@ -38,21 +38,21 @@ function run(args, { onLine, onData, signal } = {}) {
       signal?.removeEventListener('abort', abort);
       await lines;
       if (signal?.aborted) reject(new Cancelled());
-      else if (code === 0) resolve(err);
-      else reject(new Error(err.trim().split('\n').slice(-6).join('\n') || `FFmpeg exited with code ${code}`));
+      else if (code === 0) resolve();
+      else {
+        const message = err.trim().split('\n').slice(-6).join('\n') || `FFmpeg exited with code ${code}`;
+        reject(Object.assign(new Error(message), { stderr: err }));
+      }
     });
   });
 }
 
 /** Stream info, parsed from the `ffmpeg -i` banner (no ffprobe needed). */
-async function probe(file) {
-  const text = await new Promise((resolve, reject) => {
-    const c = spawn(FFMPEG, ['-hide_banner', '-nostdin', '-i', file], { windowsHide: true, stdio: ['ignore', 'ignore', 'pipe'] });
-    let s = '';
-    c.stderr.setEncoding('utf8');
-    c.stderr.on('data', (d) => { s += d; });
-    c.on('error', reject);
-    c.on('close', () => resolve(s));
+async function probe(file, signal) {
+  // Without an output file ffmpeg always "fails", after printing what we need.
+  const text = await run(['-i', file], { signal }).then(() => '', (e) => {
+    if (e.stderr === undefined) throw e;
+    return e.stderr;
   });
   const video = text.split('\n').find((l) => /Stream #0:\d+.*: Video:/.test(l) && !/attached pic/.test(l));
   if (!video) throw new Error('No video stream found in this file.');
@@ -61,9 +61,8 @@ async function probe(file) {
   return {
     duration: dur ? +dur[1] * 3600 + +dur[2] * 60 + +dur[3] : 0,
     format: text.match(/Input #0, ([\w,]+),? from/)?.[1].replace(/,$/, '') ?? '',
-    videoCodec: video.match(/Video: (\w+)/)[1],
     fps: +(video.match(/([\d.]+) fps/)?.[1] ?? 0),
-    audioCodec: audio ? audio[1] : null,
+    audioCodec: audio?.[1] ?? null,
   };
 }
 
@@ -96,6 +95,7 @@ async function readFrameTimes(args, signal) {
   return { times, bad: bad || !times.length, lastDuration };
 }
 
+const TOLERANCE = 0.0021; // seconds; allows for millisecond timestamps (MKV)
 const STANDARD = [[24000, 1001], [24, 1], [25, 1], [30000, 1001], [30, 1], [48, 1], [50, 1], [60000, 1001], [60, 1],
   [12, 1], [15, 1], [20, 1], [100, 1], [120000, 1001], [120, 1], [144, 1], [240, 1]];
 
@@ -106,18 +106,18 @@ function constantRate(times) {
   const mean = (n - 1) / (times[n - 1] - times[0]);
   const worst = (period) => {
     let w = 0;
-    for (let i = 0; i < n; i++) w = Math.max(w, Math.abs(times[i] - times[0] - i * period));
+    for (let i = 0; i < n && w <= TOLERANCE; i++) w = Math.max(w, Math.abs(times[i] - times[0] - i * period));
     return w;
   };
   const fits = (list) => list.map(([num, den]) => ({ num, den, err: worst(den / num) }))
-    .filter((c) => c.err <= 0.0021) // allows for millisecond timestamps (MKV)
+    .filter((c) => c.err <= TOLERANCE)
     .sort((a, b) => a.err - b.err)[0];
   const best = fits(STANDARD.filter(([a, b]) => Math.abs(a / b / mean - 1) < 0.02)) ?? fits([[Math.round(mean * 1000), 1000]]);
-  return best ? { num: best.num, den: best.den } : null;
+  return best && { num: best.num, den: best.den };
 }
 
 /** Renumber decoded frames evenly, ignoring their timestamps. */
-const countFilter = (info) => `settb=1/90000,setpts=N/${info.fps || 25}/TB`;
+const countFilter = ({ counted, fps }) => (counted ? `settb=1/90000,setpts=N/${fps || 25}/TB,` : '');
 
 async function frameIndex(file, info, signal) {
   // Packet timestamps need no decoding, so this normally runs at disk speed.
@@ -128,13 +128,13 @@ async function frameIndex(file, info, signal) {
     return { bad: true };
   });
   if (r.bad) {
-    r = await readFrameTimes(['-i', file, '-map', '0:V:0', '-vf', `${counted ? countFilter(info) : 'null'},scale=16:16`,
+    r = await readFrameTimes(['-i', file, '-map', '0:V:0', '-vf', `${countFilter({ counted, fps: info.fps })}scale=16:16`,
       '-fps_mode', 'passthrough', '-enc_time_base', '1:90000', '-c:v', 'rawvideo'], signal);
     r.times = r.times.filter((t, i) => i === 0 || t - r.times[i - 1] >= 1e-6);
   }
   const { times } = r;
   if (!times.length) throw new Error('This video has no readable frames.');
-  const rate = constantRate(times);
+  const rate = constantRate(times) ?? null;
   if (rate) for (let i = 1; i < times.length; i++) times[i] = times[0] + (i * rate.den) / rate.num; // undo container rounding
   const fps = rate ? rate.num / rate.den
     : times.length > 1 ? (times.length - 1) / (times[times.length - 1] - times[0]) : info.fps || 30;
@@ -144,7 +144,7 @@ async function frameIndex(file, info, signal) {
 }
 
 async function load(file, signal) {
-  const info = await probe(file);
+  const info = await probe(file, signal);
   const index = await frameIndex(file, info, signal);
   return { path: file, name: path.basename(file), ...info, ...index, frameCount: index.times.length - 1 };
 }
@@ -182,7 +182,7 @@ function progressReader(duration, onProgress) {
 /** Preview-only copy for formats Chromium cannot play. Keeps frame timing. */
 async function makeProxy(media, outFile, { onProgress, signal } = {}) {
   await run(['-y', '-i', media.path, '-map', '0:V:0', '-map', '0:a:0?', '-sn', '-dn',
-    '-vf', `${media.counted ? `${countFilter(media)},` : ''}scale='trunc(min(1,1280/iw)*iw/2)*2':'trunc(min(1,1280/iw)*ih/2)*2',format=yuv420p`,
+    '-vf', `${countFilter(media)}scale='trunc(min(1,1280/iw)*iw/2)*2':'trunc(min(1,1280/iw)*ih/2)*2',format=yuv420p`,
     '-fps_mode', 'passthrough', '-enc_time_base', '1:90000', '-video_track_timescale', '90000',
     '-c:v', 'libx264', '-preset', 'ultrafast', '-crf', '22', '-g', '30', '-bf', '0',
     '-c:a', 'aac', '-b:a', '160k', '-progress', 'pipe:1', outFile],
@@ -224,7 +224,7 @@ function buildGraph(media, ranges) {
     inputs.push({ seek, readFor: t[group[group.length - 1].out] - seek + 1 });
     const ids = group.map(() => id++);
     const labels = (p) => ids.map((i) => `[${p}${i}]`).join('');
-    g.push(`[${k}:V:0]${media.counted ? `${countFilter(media)},` : ''}crop=trunc(iw/2)*2:trunc(ih/2)*2,format=yuv420p,split=${ids.length}${labels('v')}`);
+    g.push(`[${k}:V:0]${countFilter(media)}crop=trunc(iw/2)*2:trunc(ih/2)*2,format=yuv420p,split=${ids.length}${labels('v')}`);
     if (audio) g.push(`[${k}:a:0]aresample=async=1:first_pts=0,asplit=${ids.length}${labels('a')}`);
     group.forEach((r, j) => {
       const i = ids[j];
@@ -289,4 +289,4 @@ async function hasGpuEncoder() {
   }
 }
 
-module.exports = { FFMPEG, Cancelled, load, waveform, makeProxy, exportVideo, hasGpuEncoder, constantRate, buildGraph, run };
+module.exports = { FFMPEG, Cancelled, run, load, waveform, makeProxy, buildGraph, exportVideo, hasGpuEncoder };

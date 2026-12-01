@@ -17,7 +17,7 @@ let loadJob = null; // AbortController covering load + waveform + proxy
 let exportJob = null;
 let dirty = false;
 let lastExport = null;
-const proxyDir = fs.mkdtempSync(path.join(os.tmpdir(), 'trimmer-proxy-'));
+let proxyDir = null;
 let proxyCount = 0;
 
 const send = (channel, value) => { if (win && !win.isDestroyed()) win.webContents.send(channel, value); };
@@ -31,15 +31,14 @@ const handle = (name, fn) => ipcMain.handle(name, async (_e, ...args) => {
   }
 });
 
-async function confirmDiscard(action) {
-  if (!dirty) return true;
+async function confirm(message, yes, no, detail) {
   const { response } = await dialog.showMessageBox(win, {
-    type: 'warning', buttons: [action, 'Cancel'], defaultId: 1, cancelId: 1, noLink: true,
-    message: 'You have edits that have not been exported.',
-    detail: 'They will be lost.',
+    type: 'warning', buttons: [yes, no], defaultId: 1, cancelId: 1, noLink: true, message, detail,
   });
   return response === 0;
 }
+const confirmDiscard = async (action) => !dirty
+  || confirm('You have edits that have not been exported.', action, 'Cancel', 'They will be lost.');
 
 handle('open-dialog', async () => {
   const r = await dialog.showOpenDialog(win, {
@@ -65,6 +64,7 @@ handle('load', async (file) => {
 handle('waveform', () => media.waveform(current.path, loadJob.signal));
 
 handle('proxy', async () => {
+  proxyDir ??= fs.mkdtempSync(path.join(os.tmpdir(), 'trimmer-proxy-'));
   const out = path.join(proxyDir, `${++proxyCount}.mp4`);
   await media.makeProxy(current, out, { signal: loadJob.signal, onProgress: (p) => send('proxy-progress', p) });
   return pathToFileURL(out).href;
@@ -95,8 +95,8 @@ handle('export', async (ranges, options) => {
   }
 });
 
-const gpu = app.whenReady().then(media.hasGpuEncoder);
-handle('has-gpu', () => gpu);
+let gpu; // checked once, the first time it is needed
+handle('has-gpu', () => (gpu ??= media.hasGpuEncoder()));
 ipcMain.on('export-cancel', () => exportJob?.abort());
 ipcMain.on('dirty', (_e, v) => { dirty = !!v; });
 ipcMain.on('show-export', () => { if (lastExport) shell.showItemInFolder(lastExport); });
@@ -121,11 +121,7 @@ function createWindow() {
     if (closing || (!dirty && !exportJob)) return;
     e.preventDefault();
     if (exportJob) {
-      const { response } = await dialog.showMessageBox(win, {
-        type: 'warning', buttons: ['Stop export and quit', 'Keep exporting'], defaultId: 1, cancelId: 1, noLink: true,
-        message: 'An export is still running.',
-      });
-      if (response !== 0) return;
+      if (!(await confirm('An export is still running.', 'Stop export and quit', 'Keep exporting'))) return;
       exportJob?.abort();
     } else if (!(await confirmDiscard('Quit anyway'))) return;
     closing = true;
@@ -142,5 +138,5 @@ app.on('window-all-closed', () => app.quit());
 app.on('will-quit', () => {
   loadJob?.abort();
   exportJob?.abort();
-  try { fs.rmSync(proxyDir, { recursive: true, force: true, maxRetries: 3 }); } catch { /* still in use */ }
+  if (proxyDir) try { fs.rmSync(proxyDir, { recursive: true, force: true, maxRetries: 3 }); } catch { /* still in use */ }
 });
