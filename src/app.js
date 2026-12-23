@@ -6,7 +6,8 @@ const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
 
 /* ---------- state ---------- */
 let media = null; // { times, fps, frameCount, name, ... }
-let peaks = null; // waveform
+let peaks = null; // waveform, 0-255
+const PEAKS_PER_SECOND = 100; // as produced by waveform() in media.js
 let clips = [];
 let selected = new Set();
 let marks = { in: null, out: null }; // sequence frames; `out` is inclusive
@@ -31,6 +32,11 @@ function frameAt(t) {
     else hi = mid - 1;
   }
   return lo;
+}
+/** Time at a fractional source frame. */
+function timeAt(f) {
+  const i = clamp(Math.floor(f), 0, media.frameCount - 1);
+  return media.times[i] + (f - i) * (media.times[i + 1] - media.times[i]);
 }
 /** A time safely inside a frame, so seeking never lands on its neighbour. */
 const insideFrame = (f) => media.times[f] + Math.min(0.4 * (media.times[f + 1] - media.times[f]), 0.02);
@@ -251,6 +257,7 @@ function commit(next) {
 function afterEdit(frame) {
   const ids = new Set(clips.map((c) => c.id));
   selected = new Set([...selected].filter((id) => ids.has(id)));
+  hover = null; // it refers to a position in the old clip list
   fitOrClampView();
   setPlayhead(frame);
   applyVisibility();
@@ -328,6 +335,7 @@ let layerKey = [];
 const RULER = 26;
 const PAD = 12;
 const EDGE = 7;
+const ACCENT = '#e8a33d'; // selection, marks and trim handles; same as --accent in style.css
 let cw = 0;
 let ch = 0;
 let ppf = 1; // pixels per frame
@@ -417,12 +425,8 @@ function drawClip(g, c, x0, x1, isSelected) {
     const amp = h / 2 - 6;
     for (let x = Math.ceil(l) + 1; x < r - 1; x++) {
       const f0 = c.in + (x - x0) / ppf;
-      const t = (f) => {
-        const i = clamp(Math.floor(f), 0, media.frameCount - 1);
-        return media.times[i] + (f - i) * (media.times[i + 1] - media.times[i]);
-      };
-      const a = Math.floor(t(f0) * 100);
-      const b = Math.max(a + 1, Math.ceil(t(f0 + 1 / ppf) * 100));
+      const a = Math.floor(timeAt(f0) * PEAKS_PER_SECOND);
+      const b = Math.max(a + 1, Math.ceil(timeAt(f0 + 1 / ppf) * PEAKS_PER_SECOND));
       let p = 0;
       for (let i = a; i < b; i++) if (peaks[i] > p) p = peaks[i];
       const v = Math.max(0.5, (p / 255) * amp);
@@ -430,7 +434,7 @@ function drawClip(g, c, x0, x1, isSelected) {
     }
   }
   if (isSelected) {
-    g.strokeStyle = '#e8a33d';
+    g.strokeStyle = ACCENT;
     g.lineWidth = 2;
     g.stroke();
   }
@@ -467,11 +471,11 @@ function draw() {
     const x0 = toX(T.startOf(clips, trimDrag.index) + (trimDrag.edge === 'in' ? c.in - trimDrag.original.in : 0));
     drawClip(ctx, c, x0, x0 + (c.out - c.in) * ppf, true);
     const ex = trimDrag.edge === 'in' ? x0 : x0 + (c.out - c.in) * ppf;
-    ctx.fillStyle = '#e8a33d';
+    ctx.fillStyle = ACCENT;
     ctx.fillRect(ex - 2, y - 3, 4, h + 6);
   } else if (hover?.edge) {
     const x = toX(hover.edge === 'in' ? hover.start : hover.start + clips[hover.index].out - clips[hover.index].in);
-    ctx.fillStyle = '#e8a33d';
+    ctx.fillStyle = ACCENT;
     ctx.fillRect(hover.edge === 'in' ? x : x - 3, y, 3, h);
   } else if (tool === 'razor' && hover?.frame != null) {
     ctx.fillStyle = '#ff6b5e';
@@ -482,7 +486,7 @@ function draw() {
   if (r) {
     ctx.fillStyle = 'rgba(232,163,61,.22)';
     ctx.fillRect(toX(r.a), 0, (r.b - r.a) * ppf, ch);
-    ctx.fillStyle = '#e8a33d';
+    ctx.fillStyle = ACCENT;
     if (marks.in !== null) ctx.fillRect(toX(r.a), 0, 2, RULER);
     if (marks.out !== null) ctx.fillRect(toX(r.b) - 2, 0, 2, RULER);
   }

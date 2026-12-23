@@ -42,6 +42,7 @@ Press `?` in the app for the full list.
 |---|---|
 | `npm test` | Editing model and frame-exact export |
 | `npm run test:e2e` | Drives the real app with mouse and keyboard |
+| `npm run test:leaks` | Checks that memory and temporary files do not pile up |
 | `npm run build:installer` | Builds `dist/Trimmer-Setup-<version>.exe` (needs NSIS and rcedit; see `installer/build.js`) |
 
 | File | Role |
@@ -50,3 +51,10 @@ Press `?` in the app for the full list.
 | `src/media.js` | FFmpeg: frame index, waveform, preview, export |
 | `src/main.js`, `src/preload.js` | Electron window, dialogs and the bridge to the page |
 | `src/app.js` | Player, timeline and shortcuts |
+| `scripts/get-ffmpeg.js` | Downloads the pinned FFmpeg build |
+
+See [RELEASING.md](RELEASING.md) for how to make a new version.
+
+## Licence
+
+Trimmer's code is under the [MIT licence](LICENSE). The installer also contains FFmpeg (GPL v3) and Electron (MIT); see [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).
