@@ -1,12 +1,19 @@
 'use strict';
 /* Starts the real app with its dialogs answered automatically. Shared by e2e.js and leaks.js.
- * Everything the app writes, including preview files, goes into `dir`, which is removed by finish(). */
+ * Everything the app writes, including preview files, goes into `dir`. finish() removes what it
+ * can; files still open in the app are cleared by a later run. */
 const { app, dialog, BrowserWindow } = require('electron');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
 
-const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'trimmer-test-'));
+const PREFIX = 'trimmer-test-';
+const HOUR = 3600e3; // younger folders may belong to a test that is still running
+for (const name of fs.readdirSync(os.tmpdir()).filter((n) => n.startsWith(PREFIX))) {
+  const old = path.join(os.tmpdir(), name);
+  try { if (Date.now() - fs.statSync(old).mtimeMs > HOUR) fs.rmSync(old, { recursive: true, force: true }); } catch { /* in use */ }
+}
+const dir = fs.mkdtempSync(path.join(os.tmpdir(), PREFIX));
 process.env.TEMP = process.env.TMP = path.join(dir, 'temp');
 fs.mkdirSync(process.env.TEMP);
 app.setPath('userData', path.join(dir, 'user-data'));
