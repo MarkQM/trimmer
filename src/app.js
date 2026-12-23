@@ -251,6 +251,7 @@ function commit(next) {
 function afterEdit(frame) {
   const ids = new Set(clips.map((c) => c.id));
   selected = new Set([...selected].filter((id) => ids.has(id)));
+  hover = null; // it refers to a position in the old clip list
   fitOrClampView();
   setPlayhead(frame);
   applyVisibility();

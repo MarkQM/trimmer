@@ -22,6 +22,9 @@ let proxyCount = 0;
 
 const send = (channel, value) => { if (win && !win.isDestroyed()) win.webContents.send(channel, value); };
 
+/** Taskbar progress, 0 to 1; -1 hides it. The window may already be gone when quitting. */
+const showProgress = (p) => { if (win && !win.isDestroyed()) win.setProgressBar(p); };
+
 // Results travel as {ok,...} so error text reaches the UI without Electron's prefix.
 const handle = (name, fn) => ipcMain.handle(name, async (_e, ...args) => {
   try {
@@ -48,6 +51,14 @@ handle('open-dialog', async () => {
   return r.canceled ? null : r.filePaths[0];
 });
 
+/** Remove earlier preview copies. One still in use is left for the next call. */
+function clearPreviews() {
+  if (!proxyDir) return;
+  for (const f of fs.readdirSync(proxyDir)) {
+    try { fs.rmSync(path.join(proxyDir, f), { force: true }); } catch { /* still in use */ }
+  }
+}
+
 handle('load', async (file) => {
   if (exportJob) throw new Error('Wait for the export to finish first.');
   if (!(await confirmDiscard('Open anyway'))) return null;
@@ -57,6 +68,7 @@ handle('load', async (file) => {
   if (job.signal.aborted) throw new media.Cancelled();
   current = m;
   dirty = false;
+  clearPreviews();
   win.setTitle(`${m.name} – Trimmer`);
   return { ...m, url: pathToFileURL(file).href };
 });
@@ -65,6 +77,7 @@ handle('waveform', () => media.waveform(current.path, loadJob.signal));
 
 handle('proxy', async () => {
   proxyDir ??= fs.mkdtempSync(path.join(os.tmpdir(), 'trimmer-proxy-'));
+  clearPreviews();
   const out = path.join(proxyDir, `${++proxyCount}.mp4`);
   await media.makeProxy(current, out, { signal: loadJob.signal, onProgress: (p) => send('proxy-progress', p) });
   return pathToFileURL(out).href;
@@ -85,13 +98,13 @@ handle('export', async (ranges, options) => {
     await media.exportVideo(current, ranges, out, {
       ...options,
       signal: exportJob.signal,
-      onProgress: (p) => { win.setProgressBar(p); send('export-progress', p); },
+      onProgress: (p) => { showProgress(p); send('export-progress', p); },
     });
     lastExport = out;
     return { path: out, size: fs.statSync(out).size };
   } finally {
     exportJob = null;
-    if (!win.isDestroyed()) win.setProgressBar(-1);
+    showProgress(-1);
   }
 });
 

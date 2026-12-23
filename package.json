@@ -8,6 +8,7 @@
     "start": "electron .",
     "test": "node --test \"test/*.test.js\"",
     "test:e2e": "electron test/e2e.js",
+    "test:leaks": "electron test/leaks.js",
     "build:installer": "node installer/build.js"
   },
   "dependencies": {

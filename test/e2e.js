@@ -1,31 +1,13 @@
 'use strict';
 /* Drives the real app with real input events. Run: npm run test:e2e */
-const { app, dialog, BrowserWindow } = require('electron');
 const assert = require('node:assert');
 const fs = require('fs');
-const os = require('os');
 const path = require('path');
 const { makeClip, readNumbers } = require('./helpers');
+const { dir, dialogs, sleep, js, until, start, load, finish, pageErrors } = require('./driver');
 
-app.setPath('userData', fs.mkdtempSync(path.join(os.tmpdir(), 'trimmer-e2e-ud-')));
-const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'trimmer-e2e-'));
-const shots = process.env.SHOTS;
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-let saveTo = null;
-dialog.showSaveDialog = async () => (saveTo ? { filePath: saveTo, canceled: false } : { canceled: true });
-let boxes = 0;
-dialog.showMessageBox = async () => { boxes++; return { response: 0 }; };
-require('../src/main.js');
-
+const shots = process.env.SHOTS; // folder for screenshots, optional
 let wc;
-const js = (code) => wc.executeJavaScript(code);
-async function until(code, what = code, ms = 20000) {
-  const end = Date.now() + ms;
-  while (!(await js(code))) {
-    if (Date.now() > end) throw new Error(`timeout: ${what}`);
-    await sleep(15);
-  }
-}
 async function key(k, modifiers = []) {
   wc.sendInputEvent({ type: 'keyDown', keyCode: k, modifiers });
   wc.sendInputEvent({ type: 'keyUp', keyCode: k, modifiers });
@@ -63,22 +45,13 @@ async function shot(name) {
   await sleep(150);
   fs.writeFileSync(path.join(shots, `${name}.png`), (await wc.capturePage()).toPNG());
 }
-async function load(file) {
-  await js(`load(${JSON.stringify(file)})`);
-  await until('media && front.readyState >= 2 && back.readyState >= 2 && $("status").hidden');
-}
 const results = [];
 async function check(name, fn) {
   try { await fn(); results.push(true); console.log(`ok   ${name}`); } catch (e) { results.push(false); console.log(`FAIL ${name}\n     ${e.stack.split('\n').slice(0, 14).join('\n     ')}`); }
 }
 
-app.whenReady().then(async () => {
-  await sleep(300);
-  const win = BrowserWindow.getAllWindows()[0];
-  wc = win.webContents;
-  wc.on('console-message', (e) => { if (e.level === 'error' || e.level === 'warning') console.log('console:', e.message); });
-  if (wc.isLoading()) await new Promise((r) => wc.once('did-finish-load', r));
-  win.focus(); wc.focus();
+(async () => {
+  wc = await start();
   const f30 = await makeClip(path.join(dir, 'clip #1 100%.mp4'));
   const f2997 = await makeClip(path.join(dir, 'ntsc.mp4'), { rate: '30000/1001' });
   const f60 = await makeClip(path.join(dir, 'sixty.mp4'), { rate: '60', frames: 1200 });
@@ -246,20 +219,20 @@ app.whenReady().then(async () => {
 
   await check('export through the dialog', async () => {
     await js('updateDirty()');
-    saveTo = path.join(dir, 'result.mp4');
+    dialogs.saveTo = path.join(dir, 'result.mp4');
     await key('e', ['control']);
     assert.equal(await js('$("exportDialog").open'), true);
     await shot('5-export');
     await js('$("exportGo").click()');
     await until('!$("exportShow").hidden || $("exportMessage").classList.contains("error")', 'export');
     await shot('6-exported');
-    const got = readNumbers(saveTo);
+    const got = readNumbers(dialogs.saveTo);
     assert.equal(got.length, 132);
     assert.deepEqual([got[0], got[39], got[40], got[79], got[80], got[81], got[82], got[131]], [0, 39, 100, 139, 300, 301, 350, 399]);
     await js('$("exportCancel").click()');
   });
   await check('export to the source file is refused', async () => {
-    saveTo = f30;
+    dialogs.saveTo = f30;
     await key('e', ['control']);
     await js('$("exportGo").click()');
     await until('$("exportMessage").classList.contains("error")', 'refusal');
@@ -275,14 +248,26 @@ app.whenReady().then(async () => {
     await key('\\');
     assert.ok(await js('fitted && scrollX === 0'));
   });
+  await check('deleting the clip under the mouse keeps the timeline drawing', async () => {
+    await js('commands.clearMarks(); clips = T.create(600); afterEdit(300)');
+    await key('s');
+    const p = await xy('toX(600) - 3');
+    await click(p.x, p.y);
+    assert.equal(await js('hover.edge'), 'out');
+    await key('Delete');
+    await sleep(100);
+    assert.deepEqual(await clipsNow(), [[0, 300]]);
+    assert.deepEqual(pageErrors, []);
+    await js('savedClips = clips; updateDirty()');
+  });
   await check('unsaved-edit prompt and bad file', async () => {
-    boxes = 0;
+    dialogs.warnings = 0;
     await load(f2997); // edits were exported: no prompt
-    assert.equal(boxes, 0);
+    assert.equal(dialogs.warnings, 0);
     await js('setPlayhead(50)'); await key('q');
     await sleep(50);
     await load(f30);
-    assert.equal(boxes, 1);
+    assert.equal(dialogs.warnings, 1);
     await js(`load(${JSON.stringify(__filename)})`);
     await until('$("status").classList.contains("error")');
     assert.equal(await js('media.name'), path.basename(f30));
@@ -291,7 +276,5 @@ app.whenReady().then(async () => {
   await shot('8-help');
 
   console.log(`${results.filter(Boolean).length}/${results.length} passed`);
-  const code = results.every(Boolean) ? 0 : 1;
-  fs.rmSync(dir, { recursive: true, force: true, maxRetries: 2 });
-  app.exit(code);
-}).catch((e) => { console.error(e); app.exit(2); });
+  finish(results.every(Boolean) ? 0 : 1);
+})().catch((e) => { console.error(e); finish(2); });
