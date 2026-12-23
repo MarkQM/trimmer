@@ -6,7 +6,7 @@ const os = require('os');
 const path = require('path');
 const readline = require('readline');
 
-const FFMPEG = require('ffmpeg-static');
+const FFMPEG = path.join(__dirname, '..', 'vendor', 'ffmpeg', 'ffmpeg.exe'); // fetched by scripts/get-ffmpeg.js
 const BASE = ['-hide_banner', '-nostdin', '-nostats'];
 
 class Cancelled extends Error {
@@ -260,7 +260,8 @@ async function exportVideo(media, ranges, outFile, { quality = 'high', gpu = fal
     if (i.seek) args.push('-ss', `${i.seek}`);
     args.push('-t', i.readFor.toFixed(3), '-i', media.path);
   }
-  args.push('-filter_complex_script', script, '-map', '[outv]');
+  // "-/option file" reads the option's value from a file; the graph can outgrow a command line.
+  args.push('-/filter_complex', script, '-map', '[outv]');
   if (audio) args.push('-map', '[outa]', '-c:a', 'aac', '-b:a', q.audio);
   args.push(...(gpu
     ? ['-c:v', 'h264_nvenc', '-preset', 'p5', '-rc', 'vbr', '-cq', `${q.cq}`, '-b:v', '0']

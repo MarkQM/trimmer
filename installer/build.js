@@ -39,10 +39,9 @@ execFileSync(rcedit, [exe, '--set-icon', icon, '--set-file-version', pkg.version
 const app = path.join(stage, 'resources', 'app');
 fs.cpSync(path.join(root, 'src'), path.join(app, 'src'), { recursive: true });
 fs.writeFileSync(path.join(app, 'package.json'), JSON.stringify({ name: pkg.name, version: pkg.version, main: pkg.main }, null, 2));
-const ff = path.join('node_modules', 'ffmpeg-static');
-for (const f of ['index.js', 'package.json', 'ffmpeg.exe', 'ffmpeg.exe.LICENSE', 'ffmpeg.exe.README', 'LICENSE']) {
-  fs.cpSync(path.join(root, ff, f), path.join(app, ff, f));
-}
+const ff = path.join('vendor', 'ffmpeg');
+for (const f of ['ffmpeg.exe', 'LICENSE', 'README.txt']) fs.cpSync(path.join(root, ff, f), path.join(app, ff, f));
+for (const f of ['LICENSE', 'THIRD-PARTY-NOTICES.md']) fs.cpSync(path.join(root, f), path.join(stage, f));
 
 // Explicit list of what the uninstaller may delete
 const lines = [];
